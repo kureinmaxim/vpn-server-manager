@@ -2,6 +2,18 @@
 
 All notable changes to VPN Server Manager. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versioning: [SemVer](https://semver.org/).
 
+## [5.3.0] - 2026-12-19
+
+### Added
+- Quick runtime IP switcher for multi-address cards (main, mesh, LAN, direct) across the server card, Server Status modal, Monitoring, Server Control, DNS/Chatmail, Disk Usage and Reset screens, without modifying the saved card. Includes an on-demand reachability probe with latency readout.
+- Automatic parallel address selection with SSH-level fallback in Auto mode: when an unreachable LAN address or another router's subnet fails to connect, Status, Monitoring, Server Load, Projects, Bots, Server Control and diagnostics automatically try the remaining card addresses while keeping strict `known_hosts` verification on every endpoint.
+- Automatic host rewriting for `panel_url` and live SSH command updates on the server card whenever the active IP changes.
+
+### Fixed
+- `SSHService` monitoring and status calls now forward their configured `timeout` to pooled SSH connections instead of waiting up to 30–60 seconds on an unreachable address.
+- Server Status modal now displays the actual connected or failing IP address and surfaces the backend error message (including `known_hosts` guidance) on non-200 responses.
+- Opening Server Control, Reset, Archives or Disk Usage pages no longer blocks HTML rendering on a synchronous TCP probe.
+
 ## [5.2.2] - 2026-11-10
 
 ### Fixed

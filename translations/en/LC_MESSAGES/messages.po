@@ -10937,3 +10937,54 @@ msgstr "Transfer file"
 
 msgid "PIN, ключ, ручной импорт"
 msgstr "PIN, key, manual import"
+
+msgid "Авто"
+msgstr "Auto"
+
+msgid "Вручную"
+msgstr "Manual"
+
+msgid "Проверяю адреса…"
+msgstr "Checking addresses…"
+
+msgid "Активный IP:"
+msgstr "Active IP:"
+
+msgid "Проверка завершена"
+msgstr "Check complete"
+
+msgid "Ни один адрес не ответил"
+msgstr "No address responded"
+
+msgid "Не удалось переключить адрес"
+msgstr "Could not switch address"
+
+msgid "Откроется через"
+msgstr "Opens via"
+
+msgid "Активный IP-адрес сервера"
+msgstr "Active server IP address"
+
+msgid "Проверить доступность адресов и выбрать рабочий"
+msgstr "Check address reachability and pick a working one"
+
+msgid "Проверить доступность адресов"
+msgstr "Check address reachability"
+
+msgid "Адрес:"
+msgstr "Address:"
+
+msgid "Автоматически выбирать первый доступный адрес"
+msgstr "Automatically pick the first reachable address"
+
+msgid "Сервер не найден."
+msgstr "Server not found."
+
+msgid "Ошибка проверки безопасности запроса. Обновите страницу."
+msgstr "Request security check failed. Refresh the page."
+
+msgid "Некорректный формат запроса."
+msgstr "Invalid request format."
+
+msgid "Выбранный адрес не принадлежит карточке сервера."
+msgstr "The selected address does not belong to this server card."

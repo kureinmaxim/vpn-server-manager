@@ -10,13 +10,20 @@ from ..services import registry
 from ..utils.decorators import require_auth, require_pin, validate_json, handle_errors, csrf_protect
 from ..utils.validators import Validators
 from ..utils.rate_limiter import RateLimiter
-from ..exceptions import ValidationError, AuthenticationError, APIError
+from ..exceptions import ValidationError, AuthenticationError, APIError, SSHConnectionError
 from ..models.server import Server
-from ..services.ssh_auth import has_ssh_auth
-from ..services.ssh_connection import connect_card_client, resolve_server_ssh_credentials
+from ..services.ssh_auth import has_ssh_auth, terminal_command
+from ..services.ssh_connection import connect_card_client, resolve_server_ssh_credentials, run_with_fallback
 from ..services.ssh_remote_job import run_remote_job
 from ..services.data_manager_service import server_kind
-from ..services.ssh_address import card_addresses
+from ..services.ssh_address import (
+    AddressError,
+    address_state,
+    card_addresses,
+    probe_all,
+    rewrite_url_host,
+    set_preferred,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -406,11 +413,79 @@ def get_server_status(server_id):
             'error': str(e)
         }), 500
 
+def _server_address_payload(server, *, reachability=None):
+    """Build JSON payload describing a server's addresses, active selection, SSH commands and panel URL."""
+    state = address_state(server)
+    active = state['active_address']
+    ssh_creds = server.get('ssh_credentials') or {}
+    ssh_user = ssh_creds.get('user') or ''
+    ssh_port = ssh_creds.get('port', 22)
+    key_path = ssh_creds.get('key_path') or ''
+    root_allowed = bool(ssh_creds.get('root_login_allowed')) and ssh_user.lower() != 'root'
+    payload = dict(
+        state,
+        server_id=str(server.get('id')),
+        panel_url=rewrite_url_host(server.get('panel_url', ''), server, active),
+        ssh_commands={
+            'login': terminal_command(ssh_user, active, ssh_port, key_path) if active else '',
+            'root': terminal_command('root', active, ssh_port) if (active and root_allowed) else '',
+        },
+    )
+    if reachability is not None:
+        payload['reachability'] = reachability
+    return payload
+
+
+@api_bp.route('/server/<server_id>/address', methods=['GET', 'POST'])
+@require_auth
+@require_pin
+def server_address_endpoint(server_id):
+    """Get, probe, or switch the runtime active IP for a server card (Auto or manual pin)."""
+    data_manager = registry.get('data_manager')
+    if not data_manager:
+        return jsonify(success=False, error=_('Сервис данных недоступен.')), 503
+    servers = data_manager.load_servers(current_app.config)
+    server = next((item for item in servers if str(item.get('id')) == str(server_id)), None)
+    if not server:
+        return jsonify(success=False, error=_('Сервер не найден.')), 404
+
+    port = (server.get('ssh_credentials') or {}).get('port', 22)
+    reachability = None
+
+    if request.method == 'POST':
+        # Enforce CSRF on state-changing POST requests.
+        import hmac
+        token = session.get('csrf_token', '')
+        supplied = request.headers.get('X-CSRF-Token') or ''
+        if not token or not hmac.compare_digest(str(token), str(supplied)):
+            return jsonify(success=False, error=_('Ошибка проверки безопасности запроса. Обновите страницу.')), 403
+        body = request.get_json(silent=True) or {}
+        if not isinstance(body, dict):
+            return jsonify(success=False, error=_('Некорректный формат запроса.')), 400
+        mode = str(body.get('mode') or '').strip().lower()
+        target_addr = '' if mode == 'auto' else body.get('address')
+        try:
+            set_preferred(server_id, target_addr, server=server)
+        except AddressError:
+            return jsonify(success=False, error=_('Выбранный адрес не принадлежит карточке сервера.')), 400
+        if body.get('probe') or (mode == 'auto' and body.get('probe', True)):
+            reachability = probe_all(server, port)
+    else:
+        if request.args.get('probe') in ('1', 'true', 'yes'):
+            reachability = probe_all(server, port)
+
+    response = jsonify(success=True, **_server_address_payload(server, reachability=reachability))
+    response.headers['Cache-Control'] = 'no-store'
+    return response
+
+
 @api_bp.route('/server/<server_id>/stats', methods=['GET'])
 @require_auth
 @require_pin
 def get_server_stats(server_id):
     """Получение статистики сервера через SSH"""
+    server = None
+    creds = None
     try:
         ssh_service = registry.get('ssh')
         data_manager = registry.get('data_manager')
@@ -431,20 +506,25 @@ def get_server_stats(server_id):
                 'error': 'SSH password or key not available. Please edit server and set SSH credentials.'
             }), 400
         
-        # Получаем статистику через SSH
-        stats = ssh_service.get_server_stats(
-            ip=creds['ip'],
-            user=creds['user'],
-            password=creds['password'],
-            port=creds['port'],
-            timeout=timeout,
-            key=creds.get('key'),
-            key_passphrase=creds.get('key_passphrase'),
+        # Получаем статистику через SSH (с автоподбором резервного IP в режиме Авто)
+        stats, used_ip = run_with_fallback(
+            server, creds,
+            lambda c: ssh_service.get_server_stats(
+                ip=c['ip'],
+                user=c['user'],
+                password=c['password'],
+                port=c['port'],
+                timeout=timeout,
+                key=c.get('key'),
+                key_passphrase=c.get('key_passphrase'),
+            ),
         )
-        
+        state = address_state(server)
         return jsonify({
             'success': True,
-            'stats': stats
+            'stats': stats,
+            'active_address': used_ip,
+            'address_mode': state['mode'],
         })
         
     except Exception as e:
@@ -461,9 +541,12 @@ def get_server_stats(server_id):
         elif "SSH connection failed" in error_message:
             error_message = f"SSH connection failed to server {server_id}. Please check network connectivity and SSH settings."
         
-        return jsonify({
-            'error': error_message
-        }), 500
+        payload = {'error': error_message}
+        if server is not None:
+            state = address_state(server)
+            payload['active_address'] = (creds or {}).get('ip') or state['active_address']
+            payload['address_mode'] = state['mode']
+        return jsonify(payload), 500
 
 @api_bp.route('/snapshot/save', methods=['POST'])
 @require_auth
@@ -777,10 +860,12 @@ def _load_check_snapshot(server_id, derp=False, kind=None):
             return jsonify(error=_('Укажите IP и пароль или SSH-ключ в карточке сервера.')), 400
         if not load_check_limiter.is_allowed(('' if kind == 'load' else kind + ':') + str(server_id)):
             return jsonify(error=_('Слишком частые проверки. Повторите через минуту.')), 429
-        stats = {'derp': ssh_service.get_derp_snapshot, 'projects': ssh_service.get_projects_snapshot,
-                 'roles': ssh_service.get_roles_snapshot, 'bots': ssh_service.get_bots_snapshot,
-                 'load': ssh_service.get_load_snapshot}[kind](**creds)
-        response = jsonify(stats=stats)
+        snapshot_fn = {'derp': ssh_service.get_derp_snapshot, 'projects': ssh_service.get_projects_snapshot,
+                       'roles': ssh_service.get_roles_snapshot, 'bots': ssh_service.get_bots_snapshot,
+                       'load': ssh_service.get_load_snapshot}[kind]
+        stats, used_ip = run_with_fallback(server, creds, lambda c: snapshot_fn(**c))
+        state = address_state(server)
+        response = jsonify(stats=stats, active_address=used_ip, address_mode=state['mode'])
         response.headers['Cache-Control'] = 'no-store'
         return response
     except Exception as exc:
@@ -822,19 +907,24 @@ def get_network_stats(server_id):
                 'error': f'Server {server_id} not found or credentials invalid'
             }), 404
         
-        stats = ssh_service.get_network_stats(
-            ip=creds['ip'],
-            user=creds['user'],
-            password=creds['password'],
-            port=creds['port'],
-            key=creds.get('key'),
-            key_passphrase=creds.get('key_passphrase'),
-            timeout=30
+        stats, used_ip = run_with_fallback(
+            server, creds,
+            lambda c: ssh_service.get_network_stats(
+                ip=c['ip'],
+                user=c['user'],
+                password=c['password'],
+                port=c['port'],
+                key=c.get('key'),
+                key_passphrase=c.get('key_passphrase'),
+                timeout=15
+            ),
         )
-        
+        state = address_state(server)
         return jsonify({
             'success': True,
-            'data': stats
+            'data': stats,
+            'active_address': used_ip,
+            'address_mode': state['mode'],
         })
         
     except Exception as e:
@@ -871,19 +961,24 @@ def get_firewall_stats(server_id):
                 'error': f'Server {server_id} not found or credentials invalid'
             }), 404
         
-        stats = ssh_service.get_firewall_stats(
-            ip=creds['ip'],
-            user=creds['user'],
-            password=creds['password'],
-            port=creds['port'],
-            key=creds.get('key'),
-            key_passphrase=creds.get('key_passphrase'),
-            timeout=30
+        stats, used_ip = run_with_fallback(
+            server, creds,
+            lambda c: ssh_service.get_firewall_stats(
+                ip=c['ip'],
+                user=c['user'],
+                password=c['password'],
+                port=c['port'],
+                key=c.get('key'),
+                key_passphrase=c.get('key_passphrase'),
+                timeout=15
+            ),
         )
-        
+        state = address_state(server)
         return jsonify({
             'success': True,
-            'data': stats
+            'data': stats,
+            'active_address': used_ip,
+            'address_mode': state['mode'],
         })
         
     except Exception as e:
@@ -920,21 +1015,27 @@ def get_services_stats(server_id):
                 'error': f'Server {server_id} not found or credentials invalid'
             }), 404
         
-        stats = ssh_service.get_services_stats(
-            ip=creds['ip'],
-            user=creds['user'],
-            password=creds['password'],
-            port=creds['port'],
-            key=creds.get('key'),
-            key_passphrase=creds.get('key_passphrase'),
-            timeout=30
+        stats, used_ip = run_with_fallback(
+            server, creds,
+            lambda c: ssh_service.get_services_stats(
+                ip=c['ip'],
+                user=c['user'],
+                password=c['password'],
+                port=c['port'],
+                key=c.get('key'),
+                key_passphrase=c.get('key_passphrase'),
+                timeout=15
+            ),
         )
         
         from ..services.project_stats import load_projects, summarize
+        state = address_state(server)
         return jsonify({
             'success': True,
             'data': stats,
             'projects': summarize([s for s in stats if s.get('group') == 'project'], load_projects()),
+            'active_address': used_ip,
+            'address_mode': state['mode'],
         })
         
     except Exception as e:
@@ -970,19 +1071,24 @@ def get_reticulum_status(server_id):
                 'error': f'Server {server_id} not found or credentials invalid'
             }), 404
 
-        data = ssh_service.get_reticulum_status(
-            ip=creds['ip'],
-            user=creds['user'],
-            password=creds['password'],
-            port=creds['port'],
-            key=creds.get('key'),
-            key_passphrase=creds.get('key_passphrase'),
-            timeout=30
+        data, used_ip = run_with_fallback(
+            server, creds,
+            lambda c: ssh_service.get_reticulum_status(
+                ip=c['ip'],
+                user=c['user'],
+                password=c['password'],
+                port=c['port'],
+                key=c.get('key'),
+                key_passphrase=c.get('key_passphrase'),
+                timeout=15
+            ),
         )
-
+        state = address_state(server)
         return jsonify({
             'success': True,
-            'data': data
+            'data': data,
+            'active_address': used_ip,
+            'address_mode': state['mode'],
         })
 
     except Exception as e:
@@ -1018,19 +1124,24 @@ def get_webpanels(server_id):
                 'error': f'Server {server_id} not found or credentials invalid'
             }), 404
 
-        data = ssh_service.get_webpanels_status(
-            ip=creds['ip'],
-            user=creds['user'],
-            password=creds['password'],
-            port=creds['port'],
-            key=creds.get('key'),
-            key_passphrase=creds.get('key_passphrase'),
-            timeout=30
+        data, used_ip = run_with_fallback(
+            server, creds,
+            lambda c: ssh_service.get_webpanels_status(
+                ip=c['ip'],
+                user=c['user'],
+                password=c['password'],
+                port=c['port'],
+                key=c.get('key'),
+                key_passphrase=c.get('key_passphrase'),
+                timeout=15
+            ),
         )
-
+        state = address_state(server)
         return jsonify({
             'success': True,
-            'data': data
+            'data': data,
+            'active_address': used_ip,
+            'address_mode': state['mode'],
         })
 
     except Exception as e:
@@ -1067,19 +1178,24 @@ def get_security_events(server_id):
                 'error': f'Server {server_id} not found or credentials invalid'
             }), 404
         
-        stats = ssh_service.get_security_events(
-            ip=creds['ip'],
-            user=creds['user'],
-            password=creds['password'],
-            port=creds['port'],
-            key=creds.get('key'),
-            key_passphrase=creds.get('key_passphrase'),
-            timeout=30
+        stats, used_ip = run_with_fallback(
+            server, creds,
+            lambda c: ssh_service.get_security_events(
+                ip=c['ip'],
+                user=c['user'],
+                password=c['password'],
+                port=c['port'],
+                key=c.get('key'),
+                key_passphrase=c.get('key_passphrase'),
+                timeout=15
+            ),
         )
-        
+        state = address_state(server)
         return jsonify({
             'success': True,
-            'data': stats
+            'data': stats,
+            'active_address': used_ip,
+            'address_mode': state['mode'],
         })
         
     except Exception as e:
@@ -1115,20 +1231,25 @@ def get_security_brief(server_id):
                 'error': f'Server {server_id} not found or credentials invalid'
             }), 404
 
-        brief = ssh_service.get_security_brief(
-            ip=creds['ip'],
-            user=creds['user'],
-            password=creds['password'],
-            port=creds['port'],
-            key=creds.get('key'),
-            key_passphrase=creds.get('key_passphrase'),
-            timeout=40,
-            server_name=server.get('name', ''),
+        brief, used_ip = run_with_fallback(
+            server, creds,
+            lambda c: ssh_service.get_security_brief(
+                ip=c['ip'],
+                user=c['user'],
+                password=c['password'],
+                port=c['port'],
+                key=c.get('key'),
+                key_passphrase=c.get('key_passphrase'),
+                timeout=40,
+                server_name=server.get('name', ''),
+            ),
         )
-
+        state = address_state(server)
         return jsonify({
             'success': True,
-            'data': brief
+            'data': brief,
+            'active_address': used_ip,
+            'address_mode': state['mode'],
         })
 
     except Exception as e:
@@ -1165,14 +1286,17 @@ def get_metrics_history(server_id):
                 'error': f'Server {server_id} not found or credentials invalid'
             }), 404
         
-        history = ssh_service.get_metrics_history(
-            ip=creds['ip'],
-            user=creds['user'],
-            password=creds['password'],
-            port=creds['port'],
-            key=creds.get('key'),
-            key_passphrase=creds.get('key_passphrase'),
-            timeout=30
+        history, used_ip = run_with_fallback(
+            server, creds,
+            lambda c: ssh_service.get_metrics_history(
+                ip=c['ip'],
+                user=c['user'],
+                password=c['password'],
+                port=c['port'],
+                key=c.get('key'),
+                key_passphrase=c.get('key_passphrase'),
+                timeout=15
+            ),
         )
         diagnosis = {}
         history_script = 'unknown'
@@ -1181,11 +1305,14 @@ def get_metrics_history(server_id):
             history_script = history.get('history_script') or 'unknown'
             history = history.get('points') or []
 
+        state = address_state(server)
         return jsonify({
             'success': True,
             'data': history,
             'diagnosis': diagnosis,
-            'history_script': history_script
+            'history_script': history_script,
+            'active_address': used_ip,
+            'address_mode': state['mode'],
         })
         
     except Exception as e:
@@ -1222,19 +1349,24 @@ def check_monitoring_tools(server_id):
                 'error': f'Server {server_id} not found or credentials invalid'
             }), 404
         
-        tools_status = ssh_service.check_required_tools(
-            ip=creds['ip'],
-            user=creds['user'],
-            password=creds['password'],
-            port=creds['port'],
-            key=creds.get('key'),
-            key_passphrase=creds.get('key_passphrase'),
-            timeout=30
+        tools_status, used_ip = run_with_fallback(
+            server, creds,
+            lambda c: ssh_service.check_required_tools(
+                ip=c['ip'],
+                user=c['user'],
+                password=c['password'],
+                port=c['port'],
+                key=c.get('key'),
+                key_passphrase=c.get('key_passphrase'),
+                timeout=15
+            ),
         )
-        
+        state = address_state(server)
         return jsonify({
             'success': True,
-            'data': tools_status
+            'data': tools_status,
+            'active_address': used_ip,
+            'address_mode': state['mode'],
         })
         
     except Exception as e:
@@ -1275,23 +1407,40 @@ def check_monitoring_installed(server_id):
         
         # Проверяем существование главного скрипта с коротким таймаутом (быстрая проверка)
         check_cmd = "[ -f /usr/local/bin/monitoring/get-all-stats.sh ] && echo 'EXISTS' || echo 'NOT_FOUND'"
-        result = ssh_service.execute_remote_command(
-            ip=creds['ip'],
-            user=creds['user'],
-            password=creds['password'],
-            command=check_cmd,
-            port=creds['port'],
-            key=creds.get('key'),
-            key_passphrase=creds.get('key_passphrase'),
-            timeout=8,              # Таймаут выполнения команды
-            connection_timeout=10   # Быстрый таймаут подключения для проверки (вместо 30)
-        )
-        
+        _no_fallback_errors = {'AuthenticationException', 'AuthenticationError', 'KnownHostsError', 'SSHSessionInvalidated'}
+
+        def _probe_installed(c):
+            res = ssh_service.execute_remote_command(
+                ip=c['ip'],
+                user=c['user'],
+                password=c['password'],
+                command=check_cmd,
+                port=c['port'],
+                key=c.get('key'),
+                key_passphrase=c.get('key_passphrase'),
+                timeout=8,              # Таймаут выполнения команды
+                connection_timeout=10   # Быстрый таймаут подключения для проверки (вместо 30)
+            )
+            if not res.get('success') and res.get('exit_status') == -1 and res.get('error') not in _no_fallback_errors:
+                raise SSHConnectionError(res.get('error') or 'Monitoring installation check failed')
+            return res
+
+        try:
+            result, used_ip = run_with_fallback(server, creds, _probe_installed)
+        except SSHConnectionError:
+            state = address_state(server)
+            return jsonify(success=False, installed=None,
+                           active_address=creds.get('ip') or state['active_address'],
+                           address_mode=state['mode'],
+                           error='Monitoring installation check failed'), 503
+
         # A failed SSH probe is unknown, never evidence of a missing installation.
         markers = [line.strip() for line in result.get('output', '').splitlines()
                    if line.strip() in ('EXISTS', 'NOT_FOUND')]
+        state = address_state(server)
         if not result.get('success') or not markers:
             return jsonify(success=False, installed=None,
+                           active_address=used_ip, address_mode=state['mode'],
                            error='Monitoring installation check failed'), 503
         is_installed = markers[-1] == 'EXISTS'
         
@@ -1299,7 +1448,9 @@ def check_monitoring_installed(server_id):
         
         return jsonify({
             'success': True,
-            'installed': is_installed
+            'installed': is_installed,
+            'active_address': used_ip,
+            'address_mode': state['mode'],
         })
         
     except Exception as e:
@@ -1313,6 +1464,23 @@ def check_monitoring_installed(server_id):
 # Глобальная переменная для отслеживания отмены установки
 installation_cancelled = {}
 
+def _open_card_client(server, creds, **connect_opts):
+    """Open a trusted SSHClient with pre-execution fallback across card addresses in Auto mode."""
+    import paramiko
+
+    def _connect_once(c):
+        cli = paramiko.SSHClient()
+        try:
+            connect_card_client(cli, c, **connect_opts)
+            return cli
+        except Exception:
+            cli.close()
+            raise
+
+    client, _ = run_with_fallback(server, creds, _connect_once)
+    return client
+
+
 @api_bp.route('/monitoring/<server_id>/history-script', methods=['POST'])
 @require_auth
 @require_pin
@@ -1323,7 +1491,6 @@ def update_history_script(server_id):
     Запись на сервер, поэтому подключение строгое: known_hosts и RejectPolicy, как у сброса.
     """
     import base64
-    import paramiko
     data_manager = registry.get('data_manager')
     if not data_manager:
         return jsonify(success=False, error=_('Сервис мониторинга недоступен.')), 503
@@ -1333,20 +1500,21 @@ def update_history_script(server_id):
     path = '/usr/local/bin/monitoring/update-metrics-history.sh'
     sudo = '' if creds['user'] == 'root' else 'sudo -n '
     encoded = base64.b64encode(METRICS_HISTORY_SCRIPT.encode()).decode()
-    client = paramiko.SSHClient()
+    client = None
     try:
-        connect_card_client(client, creds, timeout=20, banner_timeout=20, auth_timeout=20)
+        client = _open_card_client(server, creds, timeout=20, banner_timeout=20, auth_timeout=20)
         result = run_remote_job(client,
             f'test -f {path} && echo {encoded} | base64 -d | {sudo}tee {path} > /dev/null && {sudo}chmod +x {path}'
             f' && grep -q /proc/stat {path} && echo OK', timeout=20, max_output_bytes=64 * 1024)
         if result.exit_status != 0 or result.stdout.decode('utf-8', 'replace').strip() != 'OK':
             return jsonify(success=False, error=_('Не удалось обновить скрипт истории. Нужен root или sudo -n.')), 502
-        return jsonify(success=True)
+        return jsonify(success=True, active_address=creds['ip'])
     except Exception as exc:
         return jsonify(success=False, error=_ssh_failure_message(exc)
                        or _('Не удалось проверить результат обновления. Проверьте текущее состояние перед повтором.')), 502
     finally:
-        client.close()
+        if client is not None:
+            client.close()
 
 
 @api_bp.route('/monitoring/<server_id>/cancel-install', methods=['POST'])
@@ -1414,8 +1582,8 @@ def install_monitoring(server_id):
             import paramiko
             check_client = None
             try:
-                check_client = paramiko.SSHClient()
-                connect_card_client(check_client, creds, timeout=30, banner_timeout=60, auth_timeout=30)
+                check_client = _open_card_client(server, creds, timeout=20, banner_timeout=30, auth_timeout=20)
+                ip = creds['ip']
                 
                 # Проверяем наличие файла мониторинга
                 _, stdout, _ = check_client.exec_command('test -f /usr/local/bin/monitoring/get-all-stats.sh && echo "exists"', timeout=10)
@@ -1447,8 +1615,8 @@ def install_monitoring(server_id):
             # Проверяем SSH подключение
             client = None
             try:
-                client = paramiko.SSHClient()
-                connect_card_client(client, creds, timeout=30, banner_timeout=60, auth_timeout=30)
+                client = _open_card_client(server, creds, timeout=20, banner_timeout=30, auth_timeout=20)
+                ip = creds['ip']
                 
                 yield f"data: {json.dumps({'step': 1, 'total': 7, 'message': '✅ Подключено к серверу', 'status': 'success'})}\n\n"
                 if check_cancelled():
@@ -1664,8 +1832,8 @@ def uninstall_monitoring(server_id):
             import paramiko
             client = None
             try:
-                client = paramiko.SSHClient()
-                connect_card_client(client, creds, timeout=30, banner_timeout=60, auth_timeout=30)
+                client = _open_card_client(server, creds, timeout=20, banner_timeout=30, auth_timeout=20)
+                ip = creds['ip']
                 
                 yield f"data: {json.dumps({'step': 1, 'total': 5, 'message': '✅ Подключено к серверу', 'status': 'success'})}\n\n"
 

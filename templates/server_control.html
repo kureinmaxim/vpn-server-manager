@@ -5,7 +5,14 @@
 <div class="container py-2" id="server-control" data-csrf="{{ session.csrf_token }}">
     {{ crumbs([(_('Список серверов'), url_for('main.index')), (server.name, None), (_('Управление сервером'), None)]) }}
     <div class="d-flex justify-content-between flex-wrap gap-3">
-        <div><h1 class="h3">{{ _('Управление сервером') }}</h1><p class="text-muted">{{ server.name }} · {{ server.ip_address }}</p></div>
+        <div>
+            <h1 class="h3">{{ _('Управление сервером') }}</h1>
+            <div class="d-flex align-items-center flex-wrap gap-2 text-muted mb-2">
+                <span>{{ server.name }}</span>
+                <span aria-hidden="true">·</span>
+                {% include 'partials/address_switcher.html' %}
+            </div>
+        </div>
         <div class="d-flex gap-2 align-items-start"><a class="btn btn-outline-secondary" href="{{ url_for('main.monitoring', server_id=server.id) }}">{{ _('Мониторинг VPS') }}</a><button class="btn btn-primary" id="control-refresh">{{ _('Проверить по SSH') }}</button></div>
     </div>
     <details class="control-help mb-2">
@@ -87,9 +94,20 @@
     async function request(kind, body = {}) {
         const response = await fetch(urls[kind], {method: 'POST', headers: {'Content-Type': 'application/json', 'X-CSRF-Token': root.dataset.csrf}, body: JSON.stringify(body)});
         const data = await response.json();
+        if (data && data.active_address && window.ServerAddress) {
+            window.ServerAddress.notifyActive({{ server.id|tojson }}, data.active_address, data.address_mode);
+        }
         if (!response.ok) throw new Error((data.error || {{ _('Операция не выполнена')|tojson }}) + (data.backup ? '\n' + {{ _('Резервная копия')|tojson }} + ': ' + data.backup : ''));
         return data;
     }
+    window.addEventListener('server-address-changed', event => {
+        const detail = event && event.detail;
+        if (!detail || String(detail.server_id) !== String({{ server.id|tojson }})) return;
+        clearPlan();
+        if (detail.active_address) {
+            status.textContent = {{ _('Активный IP:')|tojson }} + ' ' + detail.active_address;
+        }
+    });
     function filterServices() {
         let visible = 0;
         const term = search.value.trim().toLocaleLowerCase();

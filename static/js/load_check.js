@@ -282,7 +282,8 @@
             const server = element('td');
             const link = element('a', row.server.name || row.server.ip_address, 'load-server-name fw-semibold');
             link.href = config.monitoringUrl.replace('__SERVER__', encodeURIComponent(row.server.id));
-            server.append(link, element('span', row.server.ip_address, 'load-detail'));
+            const displayIp = row.activeAddress || row.server.active_address || row.server.ip_address;
+            server.append(link, element('span', displayIp, 'load-detail'));
             tr.append(server);
             const stateDot = element('span', undefined, 'ui-dot ui-dot-' + (row.error ? 'danger' : row.stats ? (row.partial ? 'warn' : 'ok') : 'off'));
             stateDot.title = row.error ? t.failed : row.stats ? (row.partial ? t.partial : t.ready) : (row.checking ? t.checking : t.waiting);
@@ -421,6 +422,7 @@
                         const data = await getJSON(config.snapshotUrl.replace('__SERVER__', encodeURIComponent(row.server.id)), pass);
                         if (run !== pass) return;
                         row.stats = data.stats;
+                        if (data.active_address) row.activeAddress = data.active_address;
                         row.partial = ['cpu', 'memory', 'disk', 'load', 'network'].some(key => !data.stats[key]);
                     } catch (error) {
                         if (run !== pass) return;

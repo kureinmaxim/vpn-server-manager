@@ -3,6 +3,8 @@
 #serverStatusModal .modal-header { flex-wrap: wrap; gap: .6rem; padding: 1rem 1.25rem; }
 #serverStatusModal .modal-title { flex: 1; flex-wrap: wrap; min-width: 0; gap: .2rem; font-size: 1.1rem; overflow-wrap: anywhere; }
 #serverStatusModal .status-update-meta { order: 3; width: 100%; font-size: .85rem; }
+#serverStatusModal .status-address-wrap { display: inline-flex; align-items: center; gap: .35rem; margin-left: auto; }
+#serverStatusModal .status-address-wrap[hidden] { display: none !important; }
 #serverStatusModal .modal-body { background: var(--bs-body-bg); padding: 1.25rem; }
 #serverStatusModal .card { border-color: var(--bs-border-color); border-radius: .75rem; box-shadow: none; }
 #serverStatusModal h5 { font-size: 1rem; font-weight: 600; margin-bottom: 1rem; }

@@ -8,6 +8,8 @@ from flask import Blueprint, jsonify, render_template, request, session
 from flask_babel import gettext as _
 
 from .reset import target, identity, remote, _guard, _locks, describe_failure, failure_code
+from ..services.ssh_address import address_state
+from ..services.ssh_connection import run_with_fallback
 from ..services.server_control_payload import SCRIPT_SOURCE
 from ..services.server_control_remote import CATALOG, ACTIONS
 from ..services.protocol_inspection import PROTOCOL_FILES
@@ -80,10 +82,11 @@ def page(server_id):
 def discover(server_id):
     server, creds = target(server_id)
     try:
-        result = invoke(creds, {"operation": "discover"})
+        result, used_ip = run_with_fallback(server, creds, lambda c: invoke(c, {"operation": "discover"}))
         if "components" not in result:
             return remote_error()
-        return jsonify(localize_inventory(result))
+        state = address_state(server)
+        return jsonify(dict(localize_inventory(result), active_address=used_ip, address_mode=state["mode"]))
     except Exception as exc:
         return remote_error(exc, creds)
 
@@ -95,10 +98,11 @@ def discover(server_id):
 def protocols(server_id):
     server, creds = target(server_id)
     try:
-        result = invoke(creds, {"operation": "protocols"})
+        result, used_ip = run_with_fallback(server, creds, lambda c: invoke(c, {"operation": "protocols"}))
         if not isinstance(result.get("protocols"), list):
             return remote_error()
-        return jsonify(result)
+        state = address_state(server)
+        return jsonify(dict(result, active_address=used_ip, address_mode=state["mode"]))
     except Exception as exc:
         return remote_error(exc, creds)
 
@@ -124,11 +128,12 @@ def clients(server_id, operation):
         command['index'] = body['index']
     server, creds = target(server_id)
     try:
-        result = invoke(creds, command)
+        result, used_ip = run_with_fallback(server, creds, lambda c: invoke(c, command))
         expected = 'clients' if operation == 'list' else 'profile'
         if expected not in result:
             return jsonify(error=_("Конфигурация изменилась или профиль не поддерживается. Прочитайте настройки заново.")), 409
-        return jsonify(result)
+        state = address_state(server)
+        return jsonify(dict(result, active_address=used_ip, address_mode=state["mode"]))
     except Exception as exc:
         return remote_error(exc, creds)
 
@@ -157,7 +162,7 @@ def create_plan(server_id):
         command = {k: body[k] for k in ("component", "action", "instance", "runtime")}
     server, creds = target(server_id)
     try:
-        plan = invoke(creds, dict(command, operation="plan"))
+        plan, used_ip = run_with_fallback(server, creds, lambda c: invoke(c, dict(command, operation="plan")))
         if not isinstance(plan.get("plan_hash"), str) or not isinstance(plan.get("hostname"), str):
             return jsonify(error=mutation_error(plan.get('error'))), 409
     except Exception as exc:
@@ -170,7 +175,8 @@ def create_plan(server_id):
             if now - value["time"] > TTL or (value["owner"] == owner and value["server"] == server_id):
                 _pending.pop(key, None)
         _pending[ticket] = dict(owner=owner, server=server_id, identity=identity(creds), time=now, plan=plan, command=command)
-    return jsonify(ticket=ticket, plan=plan, expires_in=TTL)
+    state = address_state(server)
+    return jsonify(ticket=ticket, plan=plan, expires_in=TTL, active_address=used_ip, address_mode=state["mode"])
 
 
 @control_bp.route("/api/servers/<server_id>/control/apply", methods=["POST"])

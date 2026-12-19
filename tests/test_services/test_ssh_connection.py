@@ -117,3 +117,68 @@ def test_connect_card_client_propagates_connection_failures(monkeypatch):
         })
 
     client.close.assert_not_called()
+
+
+def test_run_with_fallback_switches_address_on_timeout_and_host_mismatch(monkeypatch):
+    from app.services import ssh_address
+    from app.services.ssh_trust import UnknownHostKeyError
+
+    ssh_address.forget()
+    try:
+        server = {
+            "id": 42,
+            "ip_address": "192.168.1.222",
+            "extra_addresses": [{"address": "100.64.0.12", "label": "mesh"}],
+        }
+        creds = {"ip": "192.168.1.222", "port": 22, "user": "root", "password": "pw"}
+        tried = []
+
+        def op(c):
+            tried.append(c["ip"])
+            if c["ip"] == "192.168.1.222":
+                raise UnknownHostKeyError("192.168.1.222")
+            return {"ok": True}
+
+        result, used_ip = ssh_connection.run_with_fallback(server, creds, op)
+        assert result == {"ok": True}
+        assert used_ip == "100.64.0.12"
+        assert creds["ip"] == "100.64.0.12"
+        assert tried == ["192.168.1.222", "100.64.0.12"]
+        assert ssh_address.address_state(server)["active_address"] == "100.64.0.12"
+    finally:
+        ssh_address.forget()
+
+
+def test_run_with_fallback_does_not_retry_auth_or_manual_pin():
+    from app.services import ssh_address
+
+    ssh_address.forget()
+    try:
+        server = {
+            "id": 43,
+            "ip_address": "192.168.1.222",
+            "extra_addresses": [{"address": "100.64.0.12", "label": "mesh"}],
+        }
+        tried = []
+
+        def auth_fail(c):
+            tried.append(c["ip"])
+            raise paramiko.AuthenticationException("bad password")
+
+        with pytest.raises(paramiko.AuthenticationException):
+            ssh_connection.run_with_fallback(server, {"ip": "192.168.1.222", "port": 22, "user": "root"}, auth_fail)
+        assert tried == ["192.168.1.222"]
+
+        # Manual pin must never silently fall back on timeout
+        ssh_address.set_preferred(43, "192.168.1.222", server=server)
+        tried.clear()
+
+        def timeout_fail(c):
+            tried.append(c["ip"])
+            raise TimeoutError("dead")
+
+        with pytest.raises(TimeoutError):
+            ssh_connection.run_with_fallback(server, {"ip": "192.168.1.222", "port": 22, "user": "root"}, timeout_fail)
+        assert tried == ["192.168.1.222"]
+    finally:
+        ssh_address.forget()

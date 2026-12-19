@@ -10,10 +10,10 @@
         <div class="mon-header-main">
             <h1>{{ server.name }}</h1>
             <p class="mon-header-meta">
-                <span>{{ server.ip_address }}</span>
                 {% if server.provider %}<span>{{ server.provider }}</span>{% endif %}
                 <span>{{ _('Расширенный мониторинг') }}</span>
             </p>
+            <div class="mt-2">{% include 'partials/address_switcher.html' %}</div>
         </div>
         <div class="mon-header-actions">
             <a href="{{ url_for('dns_mail.detail', server_id=server.id) }}" class="btn btn-outline-secondary btn-sm">DNS / Chatmail</a>
@@ -489,7 +489,8 @@
 console.log('✅ Monitoring script loaded');
 console.log('📍 Current URL:', window.location.href);
 console.log('🆔 Server ID:', '{{ server.id }}');
-console.log('📡 Server IP:', '{{ server.ip_address }}');
+let activeServerIp = {{ (server_address_state(server).active_address or server.ip_address)|tojson }};
+console.log('📡 Server IP:', activeServerIp);
 
 const serverId = '{{ server.id }}';
 const sshPort = {{ ssh_port }};
@@ -802,6 +803,10 @@ async function updateWebpanels() {
     try {
         const response = await fetch(`/api/monitoring/${serverId}/webpanels`);
         const data = await response.json();
+        if (data && data.active_address) {
+            activeServerIp = data.active_address;
+            if (window.ServerAddress) window.ServerAddress.notifyActive(serverId, data.active_address, data.address_mode);
+        }
         const container = document.getElementById('webpanels-list');
         if (!container) return;
 
@@ -1249,12 +1254,12 @@ function showConnectionError(errorType, errorMessage) {
     
     if (errorType === 'timeout') {
         message = '{{ _("Не удается подключиться к серверу по SSH. Превышен timeout ожидания.") }}';
-        details = `{{ _("Сервер:") }} {{ server.name }} ({{ server.ip_address }})`;
+        details = `{{ _("Сервер:") }} {{ server.name }} (${activeServerIp})`;
         solutions = [
             '{{ _("Проверьте, что сервер включен и доступен") }}',
             `{{ _("Убедитесь, что SSH порт открыт") }} (${sshPort})`,
             '{{ _("Проверьте правильность IP адреса в настройках") }}',
-            `{{ _("Попробуйте подключиться вручную:") }} ssh user@{{ server.ip_address }} -p ${sshPort}`,
+            `{{ _("Попробуйте подключиться вручную:") }} ssh user@${activeServerIp} -p ${sshPort}`,
             '{{ _("Проверьте firewall на вашем компьютере") }}'
         ];
     } else if (errorType === 'auth') {
@@ -1469,8 +1474,12 @@ let currentEventSource = null;
 async function checkInstallation() {
     try {
         const response = await fetch(`/api/monitoring/${serverId}/check-installed`);
-        if (!response.ok) return null;
-        const data = await response.json();
+        const data = await response.json().catch(() => null);
+        if (data && data.active_address) {
+            activeServerIp = data.active_address;
+            if (window.ServerAddress) window.ServerAddress.notifyActive(serverId, data.active_address, data.address_mode);
+        }
+        if (!response.ok || !data) return null;
         return data.success && typeof data.installed === 'boolean' ? data.installed : null;
     } catch (error) {
         return null;
@@ -1877,6 +1886,24 @@ document.addEventListener('DOMContentLoaded', async function() {
     setupSettingsPanel();
     
     document.getElementById('retry-installation-check').onclick = loadMonitoringState;
+    window.addEventListener('server-address-changed', async function (event) {
+        const detail = event && event.detail;
+        if (!detail || String(detail.server_id) !== String(serverId)) return;
+        if (detail.active_address) activeServerIp = detail.active_address;
+        if (cpuChart && document.getElementById('stats-container').style.display !== 'none') {
+            Promise.race([updateCharts(), new Promise(resolve => setTimeout(resolve, 4000))]).finally(() => {
+                checkRequiredTools();
+                updateNetworkStats();
+                updateFirewallStatus();
+                updateServicesStatus();
+                updateReticulumStatus();
+                updateWebpanels();
+                updateSecurityEvents();
+            });
+        } else {
+            await loadMonitoringState();
+        }
+    });
     await loadMonitoringState();
 });
 </script>

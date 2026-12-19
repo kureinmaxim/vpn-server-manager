@@ -116,7 +116,9 @@
         {% for server in servers %}
         {% set dns_items = dns_links.get(server.id, []) if dns_links is defined else [] %}
         {% set extra_ips = (server.get('extra_addresses') or []) | map(attribute='address') | list %}
-        <div class="col-sm-6 col-lg-4 col-xl-3 server-board-item" data-server-id="{{ server.id }}" data-ip="{{ server.ip_address }}" data-ips="{{ ([server.ip_address] + extra_ips) | join(' ') }}" data-name="{{ server.name }}">
+        {% set addr_state = server_address_state(server) %}
+        {% set active_ip = addr_state.active_address or server.ip_address %}
+        <div class="col-sm-6 col-lg-4 col-xl-3 server-board-item" data-server-id="{{ server.id }}" data-ip="{{ server.ip_address }}" data-active-ip="{{ active_ip }}" data-address-mode="{{ addr_state.mode }}" data-address-state="{{ addr_state|tojson|forceescape }}" data-ips="{{ ([server.ip_address] + extra_ips) | join(' ') }}" data-name="{{ server.name }}">
             <div class="card server-preview-card h-100{% if server.get('archived') %} is-archived{% endif %}">
                 <div class="server-card-compact">
                 <div class="card-header force-dark-text py-2 px-2" style="--card-bg-color: {{ server.get('card_color', '#ffc107') }}; background-color: var(--card-bg-color)">
@@ -135,7 +137,7 @@
                         {% endif %}
                         <div class="server-preview-title">
                             <div class="fw-semibold text-truncate lh-sm">{{ server.name }}</div>
-                            <div class="small text-truncate lh-sm">{{ server.ip_address }}{% if server.provider %} · {{ server.provider }}{% endif %}</div>
+                            <div class="small text-truncate lh-sm"><span class="js-card-active-ip">{{ active_ip }}</span><span class="js-card-active-tag"{% if addr_state.active_label == 'main' %} hidden{% endif %}>{% if addr_state.active_label == 'mesh' %}mesh{% elif addr_state.active_label == 'lan' %}LAN{% elif addr_state.active_label != 'main' %}{{ _('прямой') }}{% endif %}</span>{% if server.provider %} · {{ server.provider }}{% endif %}</div>
                         </div>
                         <span class="server-card-marks">
                             <span class="server-mesh-marks" hidden></span>
@@ -212,6 +214,35 @@
                 </div>
                 <div class="card-body p-3 server-card-full-body">
                     <div class="server-card-summary">
+                    {% if addr_state.addresses|length > 1 %}
+                    <div class="card-address-bar" data-card-address-bar data-server-id="{{ server.id }}" data-state="{{ addr_state|tojson|forceescape }}">
+                        <small class="text-muted me-1">{{ _('Адрес:') }}</small>
+                        <button type="button" class="card-address-pill{% if addr_state.mode == 'auto' %} is-active{% endif %}"
+                                data-address-choice="auto"
+                                aria-pressed="{{ 'true' if addr_state.mode == 'auto' else 'false' }}"
+                                title="{{ _('Автоматически выбирать первый доступный адрес') }}">
+                            <i class="bi bi-magic" aria-hidden="true"></i> {{ _('Авто') }}
+                        </button>
+                        {% for row in addr_state.addresses %}
+                        <button type="button"
+                                class="card-address-pill font-monospace{% if addr_state.mode == 'manual' and addr_state.preferred_address == row.address %} is-active{% elif addr_state.mode == 'auto' and addr_state.active_address == row.address %} is-auto-active{% endif %}"
+                                data-address-choice="{{ row.address }}"
+                                aria-pressed="{{ 'true' if (addr_state.mode == 'manual' and addr_state.preferred_address == row.address) else 'false' }}">
+                            <span class="card-address-dot" aria-hidden="true"></span>
+                            <span>{{ row.address }}</span>
+                            <span class="card-address-tag">{% if row.label == 'main' %}{{ _('основной') }}{% elif row.label == 'mesh' %}mesh{% elif row.label == 'lan' %}LAN{% else %}{{ _('прямой') }}{% endif %}</span>
+                            <span class="card-address-rtt" hidden></span>
+                        </button>
+                        {% endfor %}
+                        <button type="button" class="btn btn-sm btn-outline-secondary py-0 px-1 card-address-probe"
+                                data-address-probe
+                                title="{{ _('Проверить доступность адресов и выбрать рабочий') }}"
+                                aria-label="{{ _('Проверить доступность адресов') }}">
+                            <i class="bi bi-broadcast" aria-hidden="true"></i>
+                        </button>
+                        <small class="card-address-status text-muted" aria-live="polite"></small>
+                    </div>
+                    {% endif %}
                     <div class="row text-center border-bottom pb-3 mb-2">
                         {% if server.get('kind', 'vps') == 'vps' %}
                         <div class="col">
@@ -259,10 +290,10 @@
                     </div>
                     {% endif %}
                     <div class="d-grid gap-2 mb-2">
-                        <button type="button" class="btn btn-sm btn-outline-secondary" onclick="checkIpInfo('{{ server.ip_address }}')" data-bs-toggle="tooltip" data-bs-placement="top" data-bs-container="body" title="{{ _('Город и провайдер IP сервера: ipinfo.io') }}{% if internet_available is defined and not internet_available %} {{ _('Требуется интернет') }}{% endif %}" {% if internet_available is defined and not internet_available %}disabled{% endif %}>
+                        <button type="button" class="btn btn-sm btn-outline-secondary" data-check-ip-btn data-check-ip="{{ active_ip }}" onclick="checkIpInfo(this.getAttribute('data-check-ip'))" data-bs-toggle="tooltip" data-bs-placement="top" data-bs-container="body" title="{{ _('Город и провайдер IP сервера: ipinfo.io') }}{% if internet_available is defined and not internet_available %} {{ _('Требуется интернет') }}{% endif %}" {% if internet_available is defined and not internet_available %}disabled{% endif %}>
                             <i class="bi bi-search"></i> {{ _('Проверить IP') }}
                         </button>
-                        <a href="{{ service_urls.get('ip2location_demo', 'https://www.ip2location.com/demo/{ip}').format(ip=server.ip_address) }}" target="_blank" class="btn btn-sm btn-outline-info" data-bs-toggle="tooltip" data-bs-placement="top" data-bs-container="body" title="{{ _('Владелец IP сервера: ip2location.com') }}{% if internet_available is defined and not internet_available %} {{ _('Требуется интернет') }}{% endif %}" {% if internet_available is defined and not internet_available %}onclick="return false;" style="pointer-events: none; opacity: 0.6;"{% endif %}>
+                        <a href="{{ service_urls.get('ip2location_demo', 'https://www.ip2location.com/demo/{ip}').format(ip=active_ip) }}" data-ip-owner-link data-url-template="{{ service_urls.get('ip2location_demo', 'https://www.ip2location.com/demo/{ip}') }}" target="_blank" class="btn btn-sm btn-outline-info" data-bs-toggle="tooltip" data-bs-placement="top" data-bs-container="body" title="{{ _('Владелец IP сервера: ip2location.com') }}{% if internet_available is defined and not internet_available %} {{ _('Требуется интернет') }}{% endif %}" {% if internet_available is defined and not internet_available %}onclick="return false;" style="pointer-events: none; opacity: 0.6;"{% endif %}>
                             <i class="bi bi-building"></i> {{ _('Владелец IP') }}
                         </a>
                     </div>
@@ -308,16 +339,17 @@
                                     {% set ssh_user = server.ssh_credentials.user or '' %}
                                     {% set ssh_port = server.ssh_credentials.get('port', 22) %}
                                     {% set key_path = server.ssh_credentials.get('key_path') or '' %}
-                                    {% set ssh_login_cmd = ssh_terminal_command(ssh_user, server.ip_address, ssh_port, key_path) %}
+                                    {% set ssh_login_cmd = ssh_terminal_command(ssh_user, active_ip, ssh_port, key_path) %}
                                     {% set login_is_root = ssh_user|lower == 'root' %}
                                     <div class="mb-2">
                                         <button class="btn btn-sm btn-outline-success w-100"
+                                                data-ssh-login-btn
                                                 data-copy-value="{{ ssh_login_cmd }}"
                                                 onclick="copyToClipboard(this)"
                                                 title="{{ _('Команда входа как %(user)s по SSH-ключу.', user=ssh_user) if key_path else _('Команда входа как %(user)s. Пароль — «Пароль входа».', user=ssh_user) }}">
                                             <i class="bi bi-terminal"></i> {{ _('Команда для %(user)s', user=ssh_user) }}
                                         </button>
-                                        <div class="small font-monospace text-break mt-1">{{ ssh_login_cmd }}</div>
+                                        <div class="small font-monospace text-break mt-1" data-ssh-login-cmd>{{ ssh_login_cmd }}</div>
                                         {% if key_path %}
                                         <div class="form-text">{{ _('Используется SSH-ключ из карточки. Может потребоваться пароль ключа или сервера.') }}</div>
                                         {% elif server.ssh_credentials.key_hint %}
@@ -327,15 +359,16 @@
                                         {% endif %}
                                     </div>
                                     {% if server.ssh_credentials.get('root_login_allowed') and not login_is_root %}
-                                    {% set ssh_root_cmd = ssh_terminal_command('root', server.ip_address, ssh_port) %}
+                                    {% set ssh_root_cmd = ssh_terminal_command('root', active_ip, ssh_port) %}
                                     <div class="mb-2">
                                         <button class="btn btn-sm btn-outline-secondary w-100"
+                                                data-ssh-root-btn
                                                 data-copy-value="{{ ssh_root_cmd }}"
                                                 onclick="copyToClipboard(this)"
                                                 title="{{ _('Команда входа как root. Пароль — справочный пароль root.') }}">
                                             <i class="bi bi-terminal"></i> {{ _('Команда для root') }}
                                         </button>
-                                        <div class="small font-monospace text-break mt-1">{{ ssh_root_cmd }}</div>
+                                        <div class="small font-monospace text-break mt-1" data-ssh-root-cmd>{{ ssh_root_cmd }}</div>
                                         <div class="form-text">{{ _('Пароль к этой команде — справочный пароль root.') }}</div>
                                     </div>
                                     {% endif %}
@@ -397,8 +430,10 @@
                                     </div>
                                     {% endif %}
                                     {% if server.panel_url %}
+                                    {% set active_panel_url = rewrite_panel_url(server.panel_url, server, active_ip) %}
                                      <div class="d-grid mt-2">
-                                        <a href="{{ server.panel_url }}" target="_blank" class="btn btn-sm btn-outline-primary">{{ _('Перейти в панель') }}</a>
+                                        <a href="{{ active_panel_url }}" data-panel-link data-base-panel-url="{{ server.panel_url }}" target="_blank" class="btn btn-sm btn-outline-primary">{{ _('Перейти в панель') }}</a>
+                                        <small class="text-muted text-center mt-1" data-panel-url-hint{% if active_panel_url == server.panel_url %} hidden{% endif %}>{% if active_panel_url != server.panel_url %}{{ _('Откроется через') }} {{ active_ip }}{% endif %}</small>
                                     </div>
                                     {% endif %}
                                 </div>
@@ -511,6 +546,15 @@
             <span id="statusServerName" class="ms-2 fw-bold"></span>
             <span id="statusServerIp" class="ms-1 text-muted"></span>
         </h5>
+        <div id="statusAddressWrap" class="status-address-wrap" hidden>
+            <select id="statusAddressSelect" class="form-select form-select-sm font-monospace address-switcher-select"
+                    aria-label="{{ _('Активный IP-адрес сервера') }}"></select>
+            <button type="button" id="statusAddressProbe" class="btn btn-sm btn-outline-secondary address-switcher-probe"
+                    title="{{ _('Проверить доступность адресов и выбрать рабочий') }}"
+                    aria-label="{{ _('Проверить доступность адресов') }}">
+                <i class="bi bi-broadcast" aria-hidden="true"></i>
+            </button>
+        </div>
         <div class="status-update-meta d-flex align-items-center flex-wrap gap-2">
             <small id="uptime-header" class="text-muted me-2"></small>
             <small id="lastUpdatedLabel" class="text-muted me-2"></small>
@@ -818,12 +862,12 @@
             var sid = target.getAttribute('data-server-id');
             var sname = target.getAttribute('data-server-name');
             var sip = target.getAttribute('data-server-ip');
-            setStatusHeaderInfo(sname, sip);
+            setStatusHeaderInfo(sname, sip, sid);
             openStatsModal(sid);
         } else if (target.closest && target.closest('.btn-show-stats')) {
             var btn = target.closest('.btn-show-stats');
             var sid2 = btn.getAttribute('data-server-id');
-            setStatusHeaderInfo(btn.getAttribute('data-server-name'), btn.getAttribute('data-server-ip'));
+            setStatusHeaderInfo(btn.getAttribute('data-server-name'), btn.getAttribute('data-server-ip'), sid2);
             openStatsModal(sid2);
         }
     });
@@ -843,7 +887,34 @@
         }
     });
 
-    function setStatusHeaderInfo(name, ip) {
+    function formatStatusIpBadge(serverId, ip) {
+        if (!ip) return '';
+        if (window.ServerAddress) {
+            var st = window.ServerAddress.getState(serverId);
+            if (st && st.addresses) {
+                var entry = st.addresses.find(function (item) { return item.address === ip; });
+                if (entry && !entry.is_main) {
+                    return '(' + ip + ' · ' + window.ServerAddress.labelText(entry.label) + ')';
+                }
+            }
+        }
+        return '(' + ip + ')';
+    }
+
+    function syncStatusAddressControls(serverId) {
+        var wrap = document.getElementById('statusAddressWrap');
+        if (!wrap || !window.ServerAddress) return;
+        var st = window.ServerAddress.getState(serverId);
+        if (!st || !st.addresses || st.addresses.length <= 1) {
+            wrap.hidden = true;
+            return;
+        }
+        wrap.dataset.serverId = String(serverId);
+        wrap.hidden = false;
+        window.ServerAddress.renderSelectSwitcher(wrap, st, window.ServerAddress.getReachability(serverId));
+    }
+
+    function setStatusHeaderInfo(name, ip, serverId) {
         var nameEl = document.getElementById('statusServerName');
         var ipEl = document.getElementById('statusServerIp');
         var titleEl = document.getElementById('statusServerTitle');
@@ -856,7 +927,7 @@
         }
         
         if (ip && ipEl) { 
-            ipEl.textContent = '(' + ip + ')';
+            ipEl.textContent = formatStatusIpBadge(serverId || currentServerId, ip);
         } else if (ipEl) {
             ipEl.textContent = '';
         }
@@ -878,6 +949,7 @@
         currentServerId = serverId;
         document.getElementById('statusManageServerBtn').href = {{ url_for('server_control.page', server_id='SERVER_ID')|tojson }}.replace('SERVER_ID', encodeURIComponent(serverId));
         consecutiveErrors = 0;
+        syncStatusAddressControls(serverId);
         var modalEl = document.getElementById('serverStatusModal');
         var modal = bootstrap.Modal.getOrCreateInstance(modalEl);
         // Reset UI
@@ -902,6 +974,61 @@
         modalEl.addEventListener('hidden.bs.modal', onHidden);
     }
 
+    (function bindStatusAddressSwitcher() {
+        var select = document.getElementById('statusAddressSelect');
+        var probeBtn = document.getElementById('statusAddressProbe');
+        if (!select || !probeBtn) return;
+
+        function restartAfterAddressChange(data) {
+            if (!currentServerId) return;
+            var ipEl = document.getElementById('statusServerIp');
+            if (ipEl && data && data.active_address) {
+                ipEl.textContent = formatStatusIpBadge(currentServerId, data.active_address);
+            }
+            syncStatusAddressControls(currentServerId);
+            consecutiveErrors = 0;
+            var warn = document.getElementById('statsWarning');
+            if (warn) { warn.classList.add('d-none'); warn.innerHTML = ''; }
+            document.getElementById('statsLoading').classList.remove('d-none');
+            document.getElementById('statsContent').classList.add('d-none');
+            if (!statusIntervalId) {
+                statusIntervalId = setInterval(fetchAndRender, 30000);
+            }
+            fetchAndRender();
+        }
+
+        select.addEventListener('change', function () {
+            if (!currentServerId || !window.ServerAddress) return;
+            var chosen = select.value;
+            select.disabled = true;
+            probeBtn.disabled = true;
+            if (!chosen) probeBtn.classList.add('is-probing');
+            window.ServerAddress.setAddress(currentServerId, chosen, {probe: !chosen})
+                .then(restartAfterAddressChange)
+                .catch(function (err) { showWarning(err.message || '{{ _("Не удалось переключить адрес") }}'); })
+                .finally(function () {
+                    select.disabled = false;
+                    probeBtn.disabled = false;
+                    probeBtn.classList.remove('is-probing');
+                });
+        });
+
+        probeBtn.addEventListener('click', function () {
+            if (!currentServerId || !window.ServerAddress) return;
+            select.disabled = true;
+            probeBtn.disabled = true;
+            probeBtn.classList.add('is-probing');
+            window.ServerAddress.probe(currentServerId)
+                .then(restartAfterAddressChange)
+                .catch(function (err) { showWarning(err.message || '{{ _("Не удалось переключить адрес") }}'); })
+                .finally(function () {
+                    select.disabled = false;
+                    probeBtn.disabled = false;
+                    probeBtn.classList.remove('is-probing');
+                });
+        });
+    })();
+
     function bytesToHuman(num) {
         var units = ['B','KB','MB','GB','TB'];
         var i = 0;
@@ -912,20 +1039,38 @@
 
     function fetchAndRender() {
         if (!currentServerId) return;
+        var requestServerId = currentServerId;
         var spin = document.getElementById('refreshSpin');
         if (spin) spin.classList.remove('d-none');
-        fetch('/api/server/' + currentServerId + '/stats?timeout=10')
+        fetch('/api/server/' + requestServerId + '/stats?timeout=10')
             .then(function(r){
                 // Проверяем статус ответа
                 if (r.status === 302 || r.status === 401) {
                     throw new Error('{{ _("Сессия истекла. Пожалуйста, войдите заново.") }}');
                 }
-                if (!r.ok) {
-                    throw new Error('HTTP ' + r.status + ': ' + r.statusText);
-                }
-                return r.json();
+                return r.json().catch(function () { return null; }).then(function (body) {
+                    if (!r.ok) {
+                        if (body && body.active_address && window.ServerAddress) {
+                            window.ServerAddress.notifyActive(requestServerId, body.active_address, body.address_mode);
+                            if (currentServerId === requestServerId) {
+                                var ipElErr = document.getElementById('statusServerIp');
+                                if (ipElErr) ipElErr.textContent = formatStatusIpBadge(requestServerId, body.active_address);
+                                syncStatusAddressControls(requestServerId);
+                            }
+                        }
+                        throw new Error((body && body.error) ? body.error : ('HTTP ' + r.status + ': ' + r.statusText));
+                    }
+                    return body;
+                });
             })
             .then(function(data){
+                if (currentServerId !== requestServerId) return;
+                if (data && data.active_address && window.ServerAddress) {
+                    window.ServerAddress.notifyActive(requestServerId, data.active_address, data.address_mode);
+                    var ipEl = document.getElementById('statusServerIp');
+                    if (ipEl) ipEl.textContent = formatStatusIpBadge(requestServerId, data.active_address);
+                    syncStatusAddressControls(requestServerId);
+                }
                 if (!data || data.error) {
                     consecutiveErrors += 1;
                     showWarning(data && data.error ? data.error : '{{ _("Неизвестная ошибка") }}');
@@ -944,7 +1089,9 @@
                 }
             })
             .catch(function(err){
+                if (currentServerId !== requestServerId) return;
                 consecutiveErrors += 1;
+                document.getElementById('statsLoading').classList.add('d-none');
                 var errorMsg = err.message || err.toString();
                 showWarning('{{ _("Ошибка") }}: ' + errorMsg);
                 if (consecutiveErrors >= maxConsecutiveErrors) {

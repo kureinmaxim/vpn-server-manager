@@ -15,7 +15,8 @@ from flask import Blueprint, current_app, jsonify, render_template, request, ses
 
 from ..services import registry
 from ..services.reset_payload import SCRIPT_SOURCE
-from ..services.ssh_connection import connect_card_client, resolve_server_ssh_credentials
+from ..services.ssh_address import address_state, current_address
+from ..services.ssh_connection import connect_card_client, resolve_server_ssh_credentials, run_with_fallback
 from ..services.ssh_remote_job import RemoteJobError, run_remote_job
 from ..utils.decorators import require_auth, require_pin, csrf_protect
 
@@ -32,7 +33,15 @@ def target(server_id):
     manager = registry.get("data_manager")
     if not manager:
         abort(503)
-    server, creds = resolve_server_ssh_credentials(server_id, manager, current_app.config)
+    if request.method == "GET":
+        servers = manager.load_servers(current_app.config)
+        server = next((item for item in servers if str(item.get("id")) == str(server_id)), None)
+        if not server:
+            abort(404)
+        active_ip, _ = current_address(server)
+        server, creds = resolve_server_ssh_credentials(server_id, manager, current_app.config, address=active_ip or None)
+    else:
+        server, creds = resolve_server_ssh_credentials(server_id, manager, current_app.config)
     if not server or not creds:
         abort(404)
     return server, creds
@@ -208,10 +217,10 @@ def reset_plan(server_id):
     components = body.get("components")
     if not isinstance(components, list) or not components or any(not isinstance(c, str) or c not in COMPONENTS for c in components):
         return jsonify(error=translate("Выберите компоненты из списка")), 400
-    _, creds = target(server_id)
+    server, creds = target(server_id)
     components = sorted(set(components))
     try:
-        plan = remote(creds, ["--components", ",".join(components)])
+        plan, used_ip = run_with_fallback(server, creds, lambda c: remote(c, ["--components", ",".join(components)]))
     except Exception as exc:
         return jsonify(error=describe_failure(exc, creds) or translate("Аудит не выполнен. Проверьте SSH, known_hosts и root/sudo -n. Ничего не удалено.") + failure_code(exc)), 502
     if "plan_hash" not in plan:
@@ -225,7 +234,8 @@ def reset_plan(server_id):
                 _pending.pop(key, None)
         _pending[ticket] = {"owner": owner, "server": server_id, "identity": identity(creds),
                             "components": components, "plan": plan, "time": now}
-    return jsonify(plan=plan, ticket=ticket, expires_in=TTL)
+    state = address_state(server)
+    return jsonify(plan=plan, ticket=ticket, expires_in=TTL, active_address=used_ip, address_mode=state["mode"])
 
 
 @reset_bp.route("/api/servers/<server_id>/reset/apply", methods=["POST"])
@@ -281,9 +291,9 @@ def archive_page(server_id):
 @csrf_protect
 def archive_list(server_id):
     from ..services.archive_payload import ARCHIVE_SOURCE
-    _, creds = target(server_id)
+    server, creds = target(server_id)
     try:
-        result = remote(creds, [], source=ARCHIVE_SOURCE)
+        result, used_ip = run_with_fallback(server, creds, lambda c: remote(c, [], source=ARCHIVE_SOURCE))
         if 'archives' not in result:
             return jsonify(error=translate('Не удалось прочитать архивы. Проверьте SSH и права доступа.')), 502
     except Exception as exc:
@@ -299,6 +309,8 @@ def archive_list(server_id):
             _archive_tickets[token] = dict(owner=owner, server=server_id, identity=identity(creds),
                 time=now, name=archive['name'], hash=archive.pop('hash'), hostname=result['hostname'])
             archive['ticket'] = token
+    state = address_state(server)
+    result = dict(result, active_address=used_ip, address_mode=state['mode'])
     return jsonify(result)
 
 
@@ -351,16 +363,17 @@ def disk_page(server_id):
 @csrf_protect
 def disk_run(server_id):
     from ..services.disk_usage_payload import DISK_SOURCE
-    _, creds = target(server_id)
+    server, creds = target(server_id)
     try:
         # Only this fixed read-only payload is sent; request data cannot change commands.
-        result = remote(creds, [], source=DISK_SOURCE)
+        result, used_ip = run_with_fallback(server, creds, lambda c: remote(c, [], source=DISK_SOURCE))
         if 'results' not in result:
             return jsonify(error=translate('Не удалось получить данные о диске.')), 502
         for row in result['results']:
             row['title'] = translate(row['title'])
             if row.get('note'):
                 row['note'] = translate(row['note'])
-        return jsonify(result)
+        state = address_state(server)
+        return jsonify(dict(result, active_address=used_ip, address_mode=state['mode']))
     except Exception as exc:
         return jsonify(error=describe_failure(exc, creds) or translate('Не удалось выполнить проверку. Проверьте SSH, known_hosts и root/sudo -n.') + failure_code(exc)), 502

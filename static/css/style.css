@@ -548,3 +548,81 @@ body:has(.server-form) .navbar.mb-4 {
 .server-card-compact .card-body { padding-top: 0 !important; }
 .server-card-compact .card-body .ui-tag > .bi { color: var(--ui-ok); }
 .server-preview-card .server-actions.card-footer { background: transparent; border-top-color: var(--ui-border); }
+
+/* Runtime IP switcher (card pills & inline page/modal selector) */
+.address-switcher-select {
+    width: auto;
+    max-width: 100%;
+    font-size: .82rem;
+    padding-top: .18rem;
+    padding-bottom: .18rem;
+}
+.address-switcher-probe.is-probing i,
+.card-address-probe.is-probing i {
+    display: inline-block;
+    animation: addr-spin 1s linear infinite;
+}
+@keyframes addr-spin {
+    from { transform: rotate(0deg); }
+    to { transform: rotate(360deg); }
+}
+.card-address-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: .3rem;
+    padding-bottom: .6rem;
+    margin-bottom: .6rem;
+    border-bottom: 1px solid var(--bs-border-color);
+}
+.card-address-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: .3rem;
+    padding: .15rem .55rem;
+    border-radius: 999px;
+    border: 1px solid var(--bs-border-color);
+    background: transparent;
+    color: var(--bs-body-color);
+    font-size: .78rem;
+    line-height: 1.35;
+    cursor: pointer;
+    transition: border-color .15s ease, background-color .15s ease;
+}
+.card-address-pill:hover {
+    border-color: var(--bs-primary);
+}
+.card-address-pill.is-active {
+    background: var(--bs-primary);
+    border-color: var(--bs-primary);
+    color: #fff;
+}
+.card-address-pill.is-auto-active {
+    border-color: var(--ui-ok, #198754);
+    background: rgba(25, 135, 84, .14);
+}
+.card-address-pill .card-address-tag {
+    opacity: .78;
+    font-size: .72rem;
+}
+.card-address-dot {
+    width: .45rem;
+    height: .45rem;
+    border-radius: 50%;
+    background: var(--bs-secondary-color);
+    opacity: .55;
+    flex-shrink: 0;
+}
+.card-address-dot.is-ok { background: var(--ui-ok, #198754); opacity: 1; }
+.card-address-dot.is-down { background: var(--bs-danger, #dc3545); opacity: 1; }
+.card-address-rtt {
+    font-size: .7rem;
+    opacity: .8;
+}
+.js-card-active-tag {
+    font-size: .72rem;
+    padding: .05rem .35rem;
+    border-radius: 999px;
+    border: 1px solid var(--ui-border);
+    margin-left: .25rem;
+}

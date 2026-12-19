@@ -7,8 +7,9 @@ from flask_babel import gettext as _
 
 from ..services import registry
 from ..services.dns_mail import settings, remote_probe, remember
+from ..services.ssh_address import address_state
 from ..services.ssh_auth import has_ssh_auth
-from ..services.ssh_connection import resolve_server_ssh_credentials
+from ..services.ssh_connection import resolve_server_ssh_credentials, run_with_fallback
 from ..utils.decorators import require_auth, require_pin
 from .api import load_check_limiter
 from .net_tools import _slots
@@ -72,13 +73,17 @@ def detail(server_id):
                 server, creds = resolve_server_ssh_credentials(server_id, manager, current_app.config)
                 if not server or not has_ssh_auth(creds):
                     return jsonify(error=_('Укажите IP и пароль или SSH-ключ в карточке сервера.')), 400
-                client = registry.get('ssh').get_connection_pooled(
-                    hostname=creds['ip'], username=creds['user'], port=creds['port'],
-                    password=creds.get('password'), key=creds.get('key'),
-                    key_passphrase=creds.get('key_passphrase'), connection_timeout=5)
+                client, used_ip = run_with_fallback(
+                    server, creds,
+                    lambda c: registry.get('ssh').get_connection_pooled(
+                        hostname=c['ip'], username=c['user'], port=c['port'],
+                        password=c.get('password'), key=c.get('key'),
+                        key_passphrase=c.get('key_passphrase'), connection_timeout=5),
+                )
                 results = remote_probe(client, config)
                 remember(client, config, results)
-                response = jsonify(results=results)
+                state = address_state(server)
+                response = jsonify(results=results, active_address=used_ip, address_mode=state['mode'])
             except Exception:
                 # Neither exception text nor remote stderr is logged or returned.
                 return jsonify(error=_('SSH-проверка недоступна. Проверьте подключение, права и Python 3 на VPS.')), 502

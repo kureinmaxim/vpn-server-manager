@@ -1,9 +1,9 @@
 {
   "SECRET_KEY_FILE": ".env",
   "app_info": {
-    "version": "5.2.2",
-    "release_date": "10.11.2026",
-    "last_updated": "2026-11-10",
+    "version": "5.3.0",
+    "release_date": "19.12.2026",
+    "last_updated": "2026-12-19",
     "developer": "Куреин М.Н.",
     "description": "VPN Server Manager - Менеджер VPN серверов"
   },

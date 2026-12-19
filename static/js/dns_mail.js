@@ -56,6 +56,9 @@
                 headers: {'Content-Type': 'application/json', 'X-Diagnostics-Token': form.dataset.token},
                 body: JSON.stringify({action, config}), cache: 'no-store'});
             const body = await response.json();
+            if (body && body.active_address && window.ServerAddress && form.dataset.serverId) {
+                window.ServerAddress.notifyActive(form.dataset.serverId, body.active_address, body.address_mode);
+            }
             if (!response.ok) throw new Error(body.error || t.failure);
             if (action === 'save') message.textContent = t.saved;
             else { render(body.results); checkedAt = Date.now(); message.textContent = t.source; }

@@ -889,7 +889,7 @@ echo "CPU $T $((u2+n2-u-n)) $((s2+irq2+sirq2-s-irq-sirq)) $((io2-io)) $((st2-st)
 
         try:
             # Используем connection pooling
-            client = self.get_connection_pooled(ip, port, user, password, **_key_kwargs(key, key_passphrase))
+            client = self.get_connection_pooled(ip, port, user, password, timeout, **_key_kwargs(key, key_passphrase))
 
             # Uptime
             try:
@@ -1131,7 +1131,7 @@ echo "CPU $T $((u2+n2-u-n)) $((s2+irq2+sirq2-s-irq-sirq)) $((io2-io)) $((st2-st)
 
         try:
             # Используем connection pooling
-            client = self.get_connection_pooled(ip, port, user, password, **_key_kwargs(key, key_passphrase))
+            client = self.get_connection_pooled(ip, port, user, password, timeout, **_key_kwargs(key, key_passphrase))
 
             # Получаем список всех активных сетевых интерфейсов (кроме lo - loopback)
             # Включаем физические (eth0, ens3) и виртуальные VPN-интерфейсы (tun0, wg0, tap0)
@@ -1293,7 +1293,7 @@ echo "CPU $T $((u2+n2-u-n)) $((s2+irq2+sirq2-s-irq-sirq)) $((io2-io)) $((st2-st)
 
         try:
             # Используем connection pooling
-            client = self.get_connection_pooled(ip, port, user, password, **_key_kwargs(key, key_passphrase))
+            client = self.get_connection_pooled(ip, port, user, password, timeout, **_key_kwargs(key, key_passphrase))
 
             listening_ports = self._get_listening_ports(client)
             open_ports = ", ".join(listening_ports) if listening_ports else "none"
@@ -1483,7 +1483,7 @@ echo "CPU $T $((u2+n2-u-n)) $((s2+irq2+sirq2-s-irq-sirq)) $((io2-io)) $((st2-st)
         """Получение статистики системных сервисов"""
         try:
             # Используем connection pooling
-            client = self.get_connection_pooled(ip, port, user, password, **_key_kwargs(key, key_passphrase))
+            client = self.get_connection_pooled(ip, port, user, password, timeout, **_key_kwargs(key, key_passphrase))
             services = self._probe_services(client, list(self._service_catalog))
             for service, descriptor in zip(services, self._service_catalog):
                 service["control_component"] = descriptor.get("control_component")
@@ -1513,7 +1513,7 @@ echo "CPU $T $((u2+n2-u-n)) $((s2+irq2+sirq2-s-irq-sirq)) $((io2-io)) $((st2-st)
         печатается в лог при старте моста (последняя строка с 'destination').
         """
         try:
-            client = self.get_connection_pooled(ip, port, user, password, **_key_kwargs(key, key_passphrase))
+            client = self.get_connection_pooled(ip, port, user, password, timeout, **_key_kwargs(key, key_passphrase))
 
             def _active(unit: str) -> bool:
                 return (
@@ -1578,7 +1578,7 @@ echo "CPU $T $((u2+n2-u-n)) $((s2+irq2+sirq2-s-irq-sirq)) $((io2-io)) $((st2-st)
             {"name": "headplane", "label": "Headplane", "local_port": 3000},
         ]
         try:
-            client = self.get_connection_pooled(ip, port, user, password, **_key_kwargs(key, key_passphrase))
+            client = self.get_connection_pooled(ip, port, user, password, timeout, **_key_kwargs(key, key_passphrase))
 
             def _listening(p: int) -> bool:
                 return bool(
@@ -1616,7 +1616,7 @@ echo "CPU $T $((u2+n2-u-n)) $((s2+irq2+sirq2-s-irq-sirq)) $((io2-io)) $((st2-st)
 
         try:
             # Используем connection pooling
-            client = self.get_connection_pooled(ip, port, user, password, **_key_kwargs(key, key_passphrase))
+            client = self.get_connection_pooled(ip, port, user, password, timeout, **_key_kwargs(key, key_passphrase))
 
             # Одна попытка — одна строка «Failed password/publickey/…» от sshd. PAM пишет ту же попытку
             # ещё раз, а в журнале sudo видна и сама команда проверки, поэтому берём только _COMM=sshd.
@@ -1813,7 +1813,7 @@ echo "CPU $T $((u2+n2-u-n)) $((s2+irq2+sirq2-s-irq-sirq)) $((io2-io)) $((st2-st)
         """Разбор ситуации и промпт для LLM. Секреты из журнала вырезаются."""
         facts = self.get_security_events(ip, user, password, port, timeout, **_key_kwargs(key, key_passphrase))
         try:
-            client = self.get_connection_pooled(ip, port, user, password, **_key_kwargs(key, key_passphrase))
+            client = self.get_connection_pooled(ip, port, user, password, timeout, **_key_kwargs(key, key_passphrase))
             failed_raw = self._read_command_output(
                 client,
                 "systemctl --failed --no-legend --plain --no-pager 2>/dev/null | awk '{print $1}' | head -15",
@@ -2078,7 +2078,7 @@ echo "CPU $T $((u2+n2-u-n)) $((s2+irq2+sirq2-s-irq-sirq)) $((io2-io)) $((st2-st)
 
         try:
             # Используем connection pooling
-            client = self.get_connection_pooled(ip, port, user, password, **_key_kwargs(key, key_passphrase))
+            client = self.get_connection_pooled(ip, port, user, password, timeout, **_key_kwargs(key, key_passphrase))
 
             history_file = "/var/tmp/metrics_history.json"
             max_points = 60
@@ -2181,7 +2181,7 @@ echo "CPU $T $((u2+n2-u-n)) $((s2+irq2+sirq2-s-irq-sirq)) $((io2-io)) $((st2-st)
 
         try:
             # Используем connection pooling
-            client = self.get_connection_pooled(ip, port, user, password, **_key_kwargs(key, key_passphrase))
+            client = self.get_connection_pooled(ip, port, user, password, timeout, **_key_kwargs(key, key_passphrase))
 
             tools = {
                 "vnstat": {

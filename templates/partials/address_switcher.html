@@ -1,0 +1,24 @@
+{# Inline active IP switcher for multi-address cards. Expects `server`. #}
+{% set addr_state = server_address_state(server) %}
+{% if addr_state.addresses|length > 1 %}
+<div class="address-switcher d-inline-flex align-items-center flex-wrap gap-1"
+     data-address-switcher
+     data-server-id="{{ server.id }}"
+     data-state="{{ addr_state|tojson|forceescape }}">
+    <select class="form-select form-select-sm font-monospace address-switcher-select"
+            aria-label="{{ _('Активный IP-адрес сервера') }}">
+        <option value="" {% if addr_state.mode == 'auto' %}selected{% endif %}>{{ _('Авто') }} ({{ addr_state.active_address }})</option>
+        {% for row in addr_state.addresses %}
+        <option value="{{ row.address }}" {% if addr_state.mode == 'manual' and addr_state.preferred_address == row.address %}selected{% endif %}>{{ row.address }} ({% if row.label == 'main' %}{{ _('основной') }}{% elif row.label == 'mesh' %}mesh{% elif row.label == 'lan' %}LAN{% else %}{{ _('прямой') }}{% endif %})</option>
+        {% endfor %}
+    </select>
+    <button type="button" class="btn btn-sm btn-outline-secondary address-switcher-probe"
+            title="{{ _('Проверить доступность адресов и выбрать рабочий') }}"
+            aria-label="{{ _('Проверить доступность адресов') }}">
+        <i class="bi bi-broadcast" aria-hidden="true"></i>
+    </button>
+    <span class="address-switcher-status small text-muted" aria-live="polite"></span>
+</div>
+{% else %}
+<span class="font-monospace">{{ server.ip_address }}</span>
+{% endif %}

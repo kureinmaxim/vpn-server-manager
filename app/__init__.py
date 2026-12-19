@@ -227,9 +227,9 @@ def load_app_info(app):
         runtime_config = _load_json_if_exists(runtime_config_path) or {}
 
         app_info = (release_config or {}).get('app_info') or {
-            "version": app.config.get('APP_VERSION', '5.2.2'),
-            "release_date": "10.11.2026",
-            "last_updated": "2026-11-10",
+            "version": app.config.get('APP_VERSION', '5.3.0'),
+            "release_date": "19.12.2026",
+            "last_updated": "2026-12-19",
             "developer": "Куреин М.Н."
         }
         app.config['app_info'] = app_info
@@ -244,9 +244,9 @@ def load_app_info(app):
     except Exception as e:
         app.logger.warning(f"Could not load app_info: {e}")
         app.config['app_info'] = {
-            "version": "5.2.2",
-            "release_date": "10.11.2026",
-            "last_updated": "2026-11-10",
+            "version": "5.3.0",
+            "release_date": "19.12.2026",
+            "last_updated": "2026-12-19",
             "developer": "Куреин М.Н."
         }
 
@@ -401,8 +401,11 @@ def create_app(config_name='development'):
     app.jinja_env.globals['bots_local_check'] = sys.platform in ('darwin', 'linux')
 
     # Контекстный процессор для app_info
+    from .services.ssh_address import address_state, rewrite_url_host
     from .services.ssh_auth import terminal_command
     app.jinja_env.globals['ssh_terminal_command'] = terminal_command
+    app.jinja_env.globals['server_address_state'] = address_state
+    app.jinja_env.globals['rewrite_panel_url'] = rewrite_url_host
 
     @app.context_processor
     def inject_app_info():

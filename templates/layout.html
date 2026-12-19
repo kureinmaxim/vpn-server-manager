@@ -5,6 +5,23 @@
     <meta charset="UTF-8">
     <meta name="csrf-token" content="{{ session.csrf_token }}">
     <script src="{{ url_for('static', filename='js/http_security.js') }}?v={{ app_info.get('version', '') }}"></script>
+    <script>
+        window.SERVER_ADDRESS_I18N = {
+            auto: {{ _('Авто')|tojson }},
+            manual: {{ _('Вручную')|tojson }},
+            main: {{ _('основной')|tojson }},
+            mesh: 'mesh',
+            lan: 'LAN',
+            direct: {{ _('прямой')|tojson }},
+            probing: {{ _('Проверяю адреса…')|tojson }},
+            switched: {{ _('Активный IP:')|tojson }},
+            probeDone: {{ _('Проверка завершена')|tojson }},
+            noneReachable: {{ _('Ни один адрес не ответил')|tojson }},
+            switchError: {{ _('Не удалось переключить адрес')|tojson }},
+            panelHint: {{ _('Откроется через')|tojson }}
+        };
+    </script>
+    <script src="{{ url_for('static', filename='js/server_address.js') }}?v={{ app_info.get('version', '') }}" defer></script>
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>{% block title %}{{ _('Панель управления VPS') }}{% endblock %}</title>
     <link rel="stylesheet" href="{{ url_for('static', filename='css/bootstrap.min.css') }}">
